@@ -1,0 +1,98 @@
+# Production stack: Caddy (HTTPS) -> Apache/PHP (SuiteCRM) -> MariaDB.
+#
+#   cp .env.prod.example .env      # then fill in every value
+#   docker compose -f docker-compose.prod.yml up -d --build
+#
+# Only Caddy publishes ports. The database sits on an internal network with
+# no route to the internet and no published port.
+name: suitecrm-prod
+
+x-app: &app
+  build:
+    context: .
+    target: prod
+  image: suitecrm:prod
+  restart: unless-stopped
+  environment:
+    DB_HOST: db
+    DB_NAME: ${DB_NAME:?set DB_NAME in .env}
+    DB_USER: ${DB_USER:?set DB_USER in .env}
+    DB_PASSWORD: ${DB_PASSWORD:?set DB_PASSWORD in .env}
+  volumes:
+    - state:/var/www/state
+    - upload:/var/www/html/upload
+    - custom:/var/www/html/custom
+    - cache:/var/www/html/cache
+    - aod_index:/var/www/html/modules/AOD_Index/Index
+  networks: [web, db]
+  depends_on:
+    db:
+      condition: service_healthy
+
+services:
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    environment:
+      SUITECRM_DOMAIN: ${SUITECRM_DOMAIN:?set SUITECRM_DOMAIN in .env}
+    volumes:
+      - ./docker/prod/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    networks: [web]
+    depends_on: [app]
+
+  app:
+    <<: *app
+    environment:
+      DB_HOST: db
+      DB_NAME: ${DB_NAME:?set DB_NAME in .env}
+      DB_USER: ${DB_USER:?set DB_USER in .env}
+      DB_PASSWORD: ${DB_PASSWORD:?set DB_PASSWORD in .env}
+      # Only read on the very first start, to run the installer
+      SUITECRM_SITE_URL: https://${SUITECRM_DOMAIN}
+      SUITECRM_ADMIN_USER: ${SUITECRM_ADMIN_USER:-}
+      SUITECRM_ADMIN_PASSWORD: ${SUITECRM_ADMIN_PASSWORD:-}
+      SUITECRM_ADMIN_EMAIL: ${SUITECRM_ADMIN_EMAIL:-}
+      SUITECRM_SYSTEM_NAME: ${SUITECRM_SYSTEM_NAME:-SuiteCRM}
+      SUITECRM_DEFAULT_LANGUAGE: ${SUITECRM_DEFAULT_LANGUAGE:-en_us}
+
+  cron:
+    <<: *app
+    command: ["cron"]
+
+  db:
+    image: mariadb:10.11
+    restart: unless-stopped
+    environment:
+      MARIADB_ROOT_PASSWORD: ${DB_ROOT_PASSWORD:?set DB_ROOT_PASSWORD in .env}
+      MARIADB_DATABASE: ${DB_NAME}
+      MARIADB_USER: ${DB_USER}
+      MARIADB_PASSWORD: ${DB_PASSWORD}
+    volumes:
+      - db_data:/var/lib/mysql
+    networks: [db]
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+
+networks:
+  web:
+  db:
+    internal: true
+
+volumes:
+  db_data:
+  state:
+  upload:
+  custom:
+  cache:
+  aod_index:
+  caddy_data:
+  caddy_config:
